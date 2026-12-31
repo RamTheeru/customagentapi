@@ -184,11 +184,11 @@ class IntegrationTest(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            for configured, installed, temperature in [
-                ("test-model", "registry.ollama.ai/library/test-model:latest", "0"),
-                ("library/test-model:8b", "test-model:8b", "2"),
-                ("registry.ollama.ai/library/test-model:8b", "library/test-model:8b", "0"),
-                ("example.com:5000/library/test-model", "test-model:latest", "2"),
+            for configured, installed, temperature, expected in [
+                ("test-model", "registry.ollama.ai/library/test-model:latest", "0", 200),
+                ("library/test-model:8b", "test-model:8b", "2", 200),
+                ("registry.ollama.ai/library/test-model:8b", "library/test-model:8b", "0", 200),
+                ("example.com:5000/library/test-model", "test-model:latest", "2", 503),
             ]:
                 with self.subTest(configured=configured, temperature=temperature):
                     OllamaStub.models = [installed]
@@ -217,7 +217,6 @@ class IntegrationTest(unittest.TestCase):
                                 time.sleep(0.1)
                         else:
                             self.fail("API did not start")
-                        expected = 503 if configured.startswith("example.com") else 200
                         self.assertEqual((code, health["modelAvailable"]), (expected, expected == 200))
                         self.assertEqual(request(base, "/api/agents/initialize", method="POST")[0], expected)
                     finally:

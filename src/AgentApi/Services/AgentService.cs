@@ -4,6 +4,7 @@ using AgentApi.Models;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.Options;
 using OllamaSharp;
+using OllamaSharp.Models.Exceptions;
 
 namespace AgentApi.Services;
 
@@ -35,7 +36,7 @@ public sealed class AgentService(
         {
             logger.LogWarning("Ollama health check timed out");
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is HttpRequestException or OllamaException)
         {
             logger.LogWarning(ex, "Ollama health check failed");
         }
@@ -88,8 +89,18 @@ public sealed class AgentService(
 
     private static bool ModelMatches(string? actual, string configured)
     {
-        static string Normalize(string name) =>
-            name.LastIndexOf(':') > name.LastIndexOf('/') ? name : name + ":latest";
+        static string Normalize(string name)
+        {
+            if (name.LastIndexOf(':') <= name.LastIndexOf('/'))
+                name += ":latest";
+            var parts = name.Split('/');
+            return parts.Length switch
+            {
+                1 => $"registry.ollama.ai/library/{name}",
+                2 => $"registry.ollama.ai/{name}",
+                _ => name
+            };
+        }
         return actual is not null && string.Equals(Normalize(actual), Normalize(configured), StringComparison.Ordinal);
     }
 }

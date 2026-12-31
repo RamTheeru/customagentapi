@@ -70,7 +70,8 @@ Swagger / API client -> AgentsController -> AgentService
 ```
 
 `Program.cs` validates configuration at startup and registers one
-`OllamaApiClient` using its `(Uri, modelName)` constructor. The client implements
+`OllamaApiClient` using a DI-owned `HttpClient` with no independent timeout.
+The client implements
 Microsoft.Extensions.AI's `IChatClient` and communicates with Ollama's HTTP
 API. It is reused and disposed by dependency injection. The factory uses that
 chat client to create a Microsoft Agent Framework `ChatClientAgent`, supplying

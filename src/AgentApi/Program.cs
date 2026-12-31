@@ -29,8 +29,10 @@ builder.Services.AddOptions<AgentSettings>()
 builder.Services.AddSingleton(sp =>
 {
     var settings = sp.GetRequiredService<IOptions<OllamaSettings>>().Value;
-    return new OllamaApiClient(new Uri(settings.BaseUrl), settings.ModelName);
+    return new HttpClient { BaseAddress = new Uri(settings.BaseUrl), Timeout = Timeout.InfiniteTimeSpan };
 });
+builder.Services.AddSingleton(sp => new OllamaApiClient(
+    sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<IOptions<OllamaSettings>>().Value.ModelName));
 builder.Services.AddSingleton<ICustomAgentFactory, CustomAgentFactory>();
 builder.Services.AddSingleton<AgentService>();
 builder.Services.AddProblemDetails();

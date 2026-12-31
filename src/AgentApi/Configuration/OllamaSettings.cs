@@ -12,7 +12,7 @@ public sealed class OllamaSettings
     [Required]
     public string ModelName { get; set; } = "";
 
-    [Range(0, 2)]
+    [Range(0.0, 2.0)]
     public float? Temperature { get; set; }
 
     [Range(1, 1800)]

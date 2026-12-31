@@ -1,6 +1,8 @@
+using System.Text.Json;
 using AgentApi.Models;
 using AgentApi.Services;
 using Microsoft.AspNetCore.Mvc;
+using OllamaSharp.Models.Exceptions;
 
 namespace AgentApi.Controllers;
 
@@ -57,7 +59,7 @@ public sealed class AgentsController(AgentService service, ILogger<AgentsControl
         {
             return Problem(statusCode: 504, title: "The model request timed out.");
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (ex is HttpRequestException or OllamaException or JsonException)
         {
             logger.LogWarning(ex, "Ollama chat request failed");
             return Problem(statusCode: 503, title: "Ollama could not process the request.");

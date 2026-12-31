@@ -19,24 +19,32 @@ APP = ROOT / "src/AgentApi/bin/Debug/net8.0/AgentApi.dll"
 class OllamaStub(BaseHTTPRequestHandler):
     models = []
     fail = False
+    status = 503
+    malformed = False
+    delay = 0
     last_chat = None
 
     def log_message(self, *_):
         pass
 
     def reply(self, status, payload):
-        data = json.dumps(payload).encode()
+        if self.delay:
+            time.sleep(self.delay)
+        data = b"invalid json" if self.malformed else json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except BrokenPipeError:
+            pass
 
     def do_GET(self):
         if self.path != "/api/tags":
             self.reply(404, {"error": "not found"})
         elif self.fail:
-            self.reply(503, {"error": "offline"})
+            self.reply(self.status, {"error": "offline"})
         else:
             self.reply(200, {"models": [{"name": name, "model": name} for name in self.models]})
 
@@ -45,7 +53,7 @@ class OllamaStub(BaseHTTPRequestHandler):
         if self.path != "/api/chat":
             self.reply(404, {"error": "not found"})
         elif self.fail:
-            self.reply(503, {"error": "offline"})
+            self.reply(self.status, {"error": "offline"})
         else:
             type(self).last_chat = data
             self.reply(200, {
@@ -79,8 +87,9 @@ class IntegrationTest(unittest.TestCase):
         env.update({
             "ASPNETCORE_URLS": base,
             "OllamaSettings__BaseUrl": f"http://127.0.0.1:{server.server_port}",
-            "OllamaSettings__ModelName": "test-model",
+            "OllamaSettings__ModelName": "registry.ollama.ai/library/test-model",
             "OllamaSettings__Temperature": "0.3",
+            "OllamaSettings__TimeoutSeconds": "1",
             "AgentSettings__Instructions": "Test system instruction.",
         })
         process = subprocess.Popen([os.environ.get("DOTNET_HOST", "dotnet"), str(APP)],
@@ -108,6 +117,27 @@ class IntegrationTest(unittest.TestCase):
             self.assertEqual((code, health["ollamaConnected"], health["modelAvailable"]), (503, True, False))
             self.assertEqual(request(base, "/api/agents/initialize", method="POST")[0], 503)
 
+            OllamaStub.fail = True
+            OllamaStub.status = 400
+            self.assertEqual(request(base, "/api/agents/health")[0], 503)
+            self.assertEqual(request(base, "/api/agents/initialize", method="POST")[0], 503)
+            OllamaStub.fail = False
+            OllamaStub.malformed = True
+            self.assertEqual(request(base, "/api/agents/health")[0], 503)
+            self.assertEqual(request(base, "/api/agents/initialize", method="POST")[0], 503)
+            OllamaStub.malformed = False
+
+            for model in ["test-model", "test-model:latest", "library/test-model:latest",
+                          "registry.ollama.ai/library/test-model:latest"]:
+                with self.subTest(model=model):
+                    OllamaStub.models = [model]
+                    self.assertEqual(request(base, "/api/agents/health")[0], 200)
+            for model in ["other/test-model:latest", "other.example/library/test-model:latest",
+                          "test-model:other"]:
+                with self.subTest(model=model):
+                    OllamaStub.models = [model]
+                    self.assertEqual(request(base, "/api/agents/health")[0], 503)
+
             OllamaStub.models = ["test-model:latest"]
             code, initialized = request(base, "/api/agents/initialize", method="POST")
             self.assertEqual((code, initialized["status"]), (200, "initialized"))
@@ -115,7 +145,8 @@ class IntegrationTest(unittest.TestCase):
             code, health = request(base, "/api/agents/health")
             self.assertEqual((code, health["modelAvailable"], health["agentInitialized"]), (200, True, True))
             code, chat = request(base, "/api/agents/chat", {"message": "hello"})
-            self.assertEqual((code, chat["response"], chat["modelName"]), (200, "Stub response", "test-model"))
+            self.assertEqual((code, chat["response"], chat["modelName"]),
+                             (200, "Stub response", "registry.ollama.ai/library/test-model"))
             sent = OllamaStub.last_chat
             self.assertEqual(sent["options"]["temperature"], 0.3)
             self.assertTrue(any(m["role"] == "system" and m["content"] == "Test system instruction."
@@ -127,6 +158,15 @@ class IntegrationTest(unittest.TestCase):
             OllamaStub.fail = True
             self.assertEqual(request(base, "/api/agents/health")[0], 503)
             self.assertEqual(request(base, "/api/agents/chat", {"message": "hello"})[0], 503)
+            OllamaStub.status = 503
+            self.assertEqual(request(base, "/api/agents/chat", {"message": "hello"})[0], 503)
+            OllamaStub.fail = False
+            OllamaStub.malformed = True
+            self.assertEqual(request(base, "/api/agents/chat", {"message": "hello"})[0], 503)
+            OllamaStub.malformed = False
+            OllamaStub.delay = 2
+            self.assertEqual(request(base, "/api/agents/health")[0], 503)
+            self.assertEqual(request(base, "/api/agents/chat", {"message": "hello"})[0], 504)
         finally:
             process.terminate()
             process.wait(timeout=10)
@@ -134,6 +174,59 @@ class IntegrationTest(unittest.TestCase):
             server.server_close()
             thread.join()
             OllamaStub.fail = False
+            OllamaStub.status = 503
+            OllamaStub.malformed = False
+            OllamaStub.delay = 0
+            OllamaStub.models = []
+
+    def test_model_aliases_and_temperature_boundaries(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), OllamaStub)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for configured, installed, temperature in [
+                ("test-model", "registry.ollama.ai/library/test-model:latest", "0"),
+                ("library/test-model:8b", "test-model:8b", "2"),
+                ("registry.ollama.ai/library/test-model:8b", "library/test-model:8b", "0"),
+                ("example.com:5000/library/test-model", "test-model:latest", "2"),
+            ]:
+                with self.subTest(configured=configured, temperature=temperature):
+                    OllamaStub.models = [installed]
+                    with socket.socket() as sock:
+                        sock.bind(("127.0.0.1", 0))
+                        port = sock.getsockname()[1]
+                    base = f"http://127.0.0.1:{port}"
+                    env = os.environ.copy()
+                    env.update({
+                        "ASPNETCORE_URLS": base,
+                        "OllamaSettings__BaseUrl": f"http://127.0.0.1:{server.server_port}",
+                        "OllamaSettings__ModelName": configured,
+                        "OllamaSettings__Temperature": temperature,
+                    })
+                    process = subprocess.Popen([os.environ.get("DOTNET_HOST", "dotnet"), str(APP)],
+                                               cwd=ROOT / "src/AgentApi", env=env,
+                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    try:
+                        for _ in range(100):
+                            try:
+                                code, health = request(base, "/api/agents/health")
+                                break
+                            except urllib.error.URLError:
+                                if process.poll() is not None:
+                                    self.fail("API exited during startup")
+                                time.sleep(0.1)
+                        else:
+                            self.fail("API did not start")
+                        expected = 503 if configured.startswith("example.com") else 200
+                        self.assertEqual((code, health["modelAvailable"]), (expected, expected == 200))
+                        self.assertEqual(request(base, "/api/agents/initialize", method="POST")[0], expected)
+                    finally:
+                        process.terminate()
+                        process.wait(timeout=10)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
             OllamaStub.models = []
 
     def test_invalid_configuration_prevents_startup(self):
@@ -144,6 +237,17 @@ class IntegrationTest(unittest.TestCase):
                                 capture_output=True, text=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("BaseUrl must be an absolute HTTP(S) URL", result.stderr)
+
+    def test_temperature_out_of_range_prevents_startup(self):
+        for temperature in ("-0.1", "2.1"):
+            with self.subTest(temperature=temperature):
+                env = os.environ.copy()
+                env["OllamaSettings__Temperature"] = temperature
+                result = subprocess.run([os.environ.get("DOTNET_HOST", "dotnet"), str(APP)],
+                                        cwd=ROOT / "src/AgentApi", env=env,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Temperature", result.stderr)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Exercise the API against a local Ollama protocol stub, without a model download."""
+"""Exercise the API against a local Ollama wrapper stub, without a model download."""
 
 import json
 import os
@@ -18,9 +18,11 @@ APP = ROOT / "src/AgentApi/bin/Debug/net8.0/AgentApi.dll"
 
 class OllamaStub(BaseHTTPRequestHandler):
     models = []
+    prefix = ""
     fail = False
     status = 503
     malformed = False
+    invalid_models = False
     delay = 0
     last_chat = None
 
@@ -41,19 +43,27 @@ class OllamaStub(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        if self.path != "/api/tags":
+        if self.path != self.prefix + "/api/ollama/models":
             self.reply(404, {"error": "not found"})
         elif self.fail:
             self.reply(self.status, {"error": "offline"})
         else:
-            self.reply(200, {"models": [{"name": name, "model": name} for name in self.models]})
+            self.reply(200, {} if self.invalid_models else [{"name": name} for name in self.models])
 
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path != "/api/chat":
+        if self.path != self.prefix + "/api/ollama/chat":
             self.reply(404, {"error": "not found"})
         elif self.fail:
             self.reply(self.status, {"error": "offline"})
+        elif data.get("model") not in self.models:
+            self.reply(404, {"error": "model not found"})
+        elif not data.get("messages") or any(
+            message.get("role") not in ("system", "user", "assistant")
+            or not message.get("content", "").strip()
+            for message in data["messages"]
+        ):
+            self.reply(400, {"error": "invalid messages"})
         else:
             type(self).last_chat = data
             self.reply(200, {
@@ -126,6 +136,10 @@ class IntegrationTest(unittest.TestCase):
             self.assertEqual(request(base, "/api/agents/health")[0], 503)
             self.assertEqual(request(base, "/api/agents/initialize", method="POST")[0], 503)
             OllamaStub.malformed = False
+            OllamaStub.invalid_models = True
+            self.assertEqual(request(base, "/api/agents/health")[0], 503)
+            self.assertEqual(request(base, "/api/agents/initialize", method="POST")[0], 503)
+            OllamaStub.invalid_models = False
 
             for model in ["test-model", "test-model:latest", "library/test-model:latest",
                           "registry.ollama.ai/library/test-model:latest"]:
@@ -148,6 +162,8 @@ class IntegrationTest(unittest.TestCase):
             self.assertEqual((code, chat["response"], chat["modelName"]),
                              (200, "Stub response", "registry.ollama.ai/library/test-model"))
             sent = OllamaStub.last_chat
+            self.assertEqual(sent["model"], "test-model:latest")
+            self.assertFalse(sent["stream"])
             self.assertEqual(sent["options"]["temperature"], 0.3)
             self.assertTrue(any(m["role"] == "system" and m["content"] == "Test system instruction."
                                 for m in sent["messages"]))
@@ -176,10 +192,12 @@ class IntegrationTest(unittest.TestCase):
             OllamaStub.fail = False
             OllamaStub.status = 503
             OllamaStub.malformed = False
+            OllamaStub.invalid_models = False
             OllamaStub.delay = 0
             OllamaStub.models = []
 
     def test_model_aliases_and_temperature_boundaries(self):
+        OllamaStub.prefix = "/gateway"
         server = ThreadingHTTPServer(("127.0.0.1", 0), OllamaStub)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -199,7 +217,7 @@ class IntegrationTest(unittest.TestCase):
                     env = os.environ.copy()
                     env.update({
                         "ASPNETCORE_URLS": base,
-                        "OllamaSettings__BaseUrl": f"http://127.0.0.1:{server.server_port}",
+                        "OllamaSettings__BaseUrl": f"http://127.0.0.1:{server.server_port}/gateway",
                         "OllamaSettings__ModelName": configured,
                         "OllamaSettings__Temperature": temperature,
                     })
@@ -219,6 +237,9 @@ class IntegrationTest(unittest.TestCase):
                             self.fail("API did not start")
                         self.assertEqual((code, health["modelAvailable"]), (expected, expected == 200))
                         self.assertEqual(request(base, "/api/agents/initialize", method="POST")[0], expected)
+                        if expected == 200:
+                            self.assertEqual(request(base, "/api/agents/chat", {"message": "hello"})[0], 200)
+                            self.assertEqual(OllamaStub.last_chat["model"], installed)
                     finally:
                         process.terminate()
                         process.wait(timeout=10)
@@ -227,6 +248,7 @@ class IntegrationTest(unittest.TestCase):
             server.server_close()
             thread.join()
             OllamaStub.models = []
+            OllamaStub.prefix = ""
 
     def test_invalid_configuration_prevents_startup(self):
         env = os.environ.copy()

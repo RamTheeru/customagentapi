@@ -4,5 +4,5 @@ namespace AgentApi.Factories;
 
 public interface ICustomAgentFactory
 {
-    AIAgent Create();
+    AIAgent Create(string modelName);
 }

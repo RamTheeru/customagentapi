@@ -1,16 +1,16 @@
+using System.Net.Http.Json;
+using System.Text.Json;
 using AgentApi.Configuration;
 using AgentApi.Factories;
 using AgentApi.Models;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.Options;
-using OllamaSharp;
-using OllamaSharp.Models.Exceptions;
 
 namespace AgentApi.Services;
 
 public sealed class AgentService(
     ICustomAgentFactory factory,
-    OllamaApiClient client,
+    HttpClient client,
     IOptions<AgentSettings> agentOptions,
     IOptions<OllamaSettings> ollamaOptions,
     ILogger<AgentService> logger)
@@ -22,29 +22,35 @@ public sealed class AgentService(
 
     public bool IsInitialized => Volatile.Read(ref _agent) is not null;
 
-    public async Task<AgentHealthResponse> HealthAsync(CancellationToken cancellationToken)
+    public async Task<AgentHealthResponse> HealthAsync(CancellationToken cancellationToken) =>
+        (await CheckHealthAsync(cancellationToken)).Health;
+
+    private async Task<(AgentHealthResponse Health, string? ModelName)> CheckHealthAsync(CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(_ollamaSettings.TimeoutSeconds));
         try
         {
-            var models = await client.ListLocalModelsAsync(timeout.Token);
-            var available = models.Any(model => ModelMatches(model.Name, _ollamaSettings.ModelName));
-            return new(available ? "healthy" : "model_unavailable", true, available, IsInitialized, _ollamaSettings.ModelName);
+            var models = await client.GetFromJsonAsync<WrapperModel?[]>("api/ollama/models", timeout.Token);
+            if (models is null || models.Any(model => string.IsNullOrWhiteSpace(model?.Name)))
+                throw new JsonException("Wrapper returned an invalid model list.");
+            var match = models.FirstOrDefault(model => ModelMatches(model?.Name, _ollamaSettings.ModelName))?.Name;
+            var available = match is not null;
+            return (new(available ? "healthy" : "model_unavailable", true, available, IsInitialized, _ollamaSettings.ModelName), match);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            logger.LogWarning("Ollama health check timed out");
+            logger.LogWarning("Ollama wrapper health check timed out");
         }
-        catch (Exception ex) when (ex is HttpRequestException or OllamaException)
+        catch (HttpRequestException ex)
         {
-            logger.LogWarning(ex, "Ollama health check failed");
+            logger.LogWarning(ex, "Ollama wrapper health check failed");
         }
-        catch (System.Text.Json.JsonException ex)
+        catch (JsonException ex)
         {
-            logger.LogWarning(ex, "Ollama returned an invalid health response");
+            logger.LogWarning(ex, "Ollama wrapper returned an invalid model list");
         }
-        return new("ollama_unavailable", false, false, IsInitialized, _ollamaSettings.ModelName);
+        return (new("ollama_unavailable", false, false, IsInitialized, _ollamaSettings.ModelName), null);
     }
 
     public async Task<AgentInitializationResponse> InitializeAsync(CancellationToken cancellationToken)
@@ -54,13 +60,13 @@ public sealed class AgentService(
         {
             if (_agent is null)
             {
-                var health = await HealthAsync(cancellationToken);
+                var (health, modelName) = await CheckHealthAsync(cancellationToken);
                 if (!health.OllamaConnected)
                     throw new AgentUnavailableException("Ollama is unavailable.");
-                if (!health.ModelAvailable)
+                if (modelName is null)
                     throw new ModelUnavailableException("The configured model is not available.");
 
-                Volatile.Write(ref _agent, factory.Create());
+                Volatile.Write(ref _agent, factory.Create(modelName));
                 logger.LogInformation("Initialized agent {AgentName} for model {ModelName}", _agentSettings.Name, _ollamaSettings.ModelName);
             }
             return new("initialized", _agentSettings.Name, _agentSettings.Description, _ollamaSettings.ModelName);
@@ -103,6 +109,8 @@ public sealed class AgentService(
         }
         return actual is not null && string.Equals(Normalize(actual), Normalize(configured), StringComparison.Ordinal);
     }
+
+    private sealed record WrapperModel(string? Name);
 }
 
 public sealed class AgentUnavailableException(string message) : Exception(message);

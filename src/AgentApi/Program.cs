@@ -4,7 +4,6 @@ using AgentApi.Factories;
 using AgentApi.Services;
 using AgentApi.Swagger;
 using Microsoft.Extensions.Options;
-using OllamaSharp;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -29,10 +28,12 @@ builder.Services.AddOptions<AgentSettings>()
 builder.Services.AddSingleton(sp =>
 {
     var settings = sp.GetRequiredService<IOptions<OllamaSettings>>().Value;
-    return new HttpClient { BaseAddress = new Uri(settings.BaseUrl), Timeout = Timeout.InfiniteTimeSpan };
+    return new HttpClient(new WrapperChatHandler())
+    {
+        BaseAddress = new Uri(settings.BaseUrl.TrimEnd('/') + "/"),
+        Timeout = Timeout.InfiniteTimeSpan
+    };
 });
-builder.Services.AddSingleton(sp => new OllamaApiClient(
-    sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<IOptions<OllamaSettings>>().Value.ModelName));
 builder.Services.AddSingleton<ICustomAgentFactory, CustomAgentFactory>();
 builder.Services.AddSingleton<AgentService>();
 builder.Services.AddProblemDetails();

@@ -7,14 +7,15 @@ using OllamaSharp;
 namespace AgentApi.Factories;
 
 public sealed class CustomAgentFactory(
-    OllamaApiClient client,
+    HttpClient httpClient,
     IOptions<AgentSettings> agentSettings,
     IOptions<OllamaSettings> ollamaSettings,
     ILoggerFactory loggerFactory) : ICustomAgentFactory
 {
-    public AIAgent Create()
+    public AIAgent Create(string modelName)
     {
         var agent = agentSettings.Value;
+        var client = new OllamaApiClient(httpClient, modelName);
         return new ChatClientAgent(client, new ChatClientAgentOptions
         {
             Name = agent.Name,

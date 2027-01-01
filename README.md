@@ -20,7 +20,8 @@ appropriate extended support before production deployment.
    agent's name, description, and instructions. Environment variables such as
    `OllamaSettings__BaseUrl` can override these settings. Restart the API after
    changes; it uses a startup configuration snapshot.
-4. Run `dotnet restore src/AgentApi/AgentApi.csproj` and
+4. Open `AgentApi.sln` in Visual Studio, or run `dotnet build AgentApi.sln`
+   from the repository root. To run the API, use
    `dotnet run --project src/AgentApi/AgentApi.csproj --urls http://localhost:5000`.
    The project and pinned package references are already included; do not
    create a second project. To add them to a new project instead:
